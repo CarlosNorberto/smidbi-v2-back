@@ -834,11 +834,14 @@ const updateReporteDia = async (req, res) => {
         if (!Number.isInteger(Number(id)) || !Number.isFinite(Number(valor))) {
             return res.status(400).send({ message: 'El id y el valor del día deben ser numéricos.' });
         }
-        if (bloqueado !== undefined && typeof bloqueado !== 'boolean') {
+        // `bloqueado` ausente o null = "no tocar el bloqueo" (los días sin bloquear vienen de la base con null y el frontend puede
+        // reenviar el día completo: rechazar el null hacía fallar la Redistribución entera). Solo true/false cambian el bloqueo.
+        const hasLockChange = bloqueado !== undefined && bloqueado !== null;
+        if (hasLockChange && typeof bloqueado !== 'boolean') {
             return res.status(400).send({ message: 'El bloqueo del día no es válido.' });
         }
         const changes = { valor: valor };
-        if (bloqueado !== undefined) changes.bloqueado = bloqueado;
+        if (hasLockChange) changes.bloqueado = bloqueado;
         // La Redistribución nunca pisa un día bloqueado (aunque el cliente lo enviara por error); una edición manual sí puede cambiarlo.
         const where = { id: id };
         if (redistribute === true) where.bloqueado = { [md.Sequelize.Op.not]: true };
