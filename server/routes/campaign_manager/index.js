@@ -121,5 +121,6 @@ module.exports = (app) => {
 
     // SEGUIMIENTO
     app.post(process.env.PREFIX_API + '/tracking/load', sessionAuth, seguimiento.loadTracking);
+    app.post(process.env.PREFIX_API + '/tracking/export', sessionAuth, seguimiento.exportTracking);
 
 }
