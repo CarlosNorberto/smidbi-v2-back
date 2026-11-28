@@ -13,4 +13,7 @@ const CONTRACT_MANAGER_ROLES = ['admin', 'superadmin', 'contracts', 'contracts_l
 // temperaturas). Un `user` normal ya no entra.
 const LEAD_MANAGER_ROLES = ['admin', 'superadmin', 'leads', 'contracts_leads'];
 
-module.exports = { CONTRACT_MANAGER_ROLES, LEAD_MANAGER_ROLES };
+// Sección Reportes (Centro de reportes): todos los reportes, con datos de todos los clientes.
+const REPORT_VIEWER_ROLES = ['admin', 'superadmin', 'reports'];
+
+module.exports = { CONTRACT_MANAGER_ROLES, LEAD_MANAGER_ROLES, REPORT_VIEWER_ROLES };

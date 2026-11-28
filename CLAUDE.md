@@ -219,3 +219,37 @@ Registro de los contratos de servicio con los clientes (empresas): quién los so
 - En la hoja: "Total Facturado" es de la CAMPAÑA y se escribe solo en su primera fila (para que sumar la columna no la cuente varias veces); totales al pie con `SUBTOTAL` (respetan los filtros de Excel); fechas y números como valores reales; `porc_plataforma` es una fracción (0.30 = 30 %) y se muestra con formato de porcentaje.
 - Sin filtros exporta todo (~11.000 filas, ~4 s, 1 MB). La consulta paginada lleva `id` como desempate del orden.
 - Pie de la tabla de Seguimiento (frontend, `tracking_page.jsx`): suma SOLO la página visible (el Excel suma toda la búsqueda). "Total Facturado" es de la campaña y se suma una vez por campaña; las celdas del pie se generan a partir de `columns` (no escribirlas a mano: antes faltaba una y los totales salían bajo otras columnas). "% Plataforma" = `porc_plataforma × 100` (hay un reporte antiguo, id 3545 de 2021, con 10.00: se ve como 1000 %).
+
+## Centro de reportes: "Cierre por anunciante" (PDF) y tipo de cambio
+
+- Reportes en `server/reports/` (registro en `index.js`). Acceso: `REPORT_VIEWER_ROLES` (`auth/roles.js`) = admin, superadmin y el rol `reports` ("Analista de Reportes", migración `20261128010000-add-reports-role.js`; en todo lo demás es como `user`). Quien accede ve datos de TODOS los clientes: por eso el selector usa `/reports/companies` y no `/companies/all` (que para no-admin solo trae las empresas propias). Además de `build` (pantalla y Excel), un reporte puede declarar `notices` (aclaraciones) y `buildPdf` (agrega "Descargar PDF"; ruta `/reports/:id/pdf`). Tipos de parámetro: `date`, `month`, `company`.
+- `cierreAnunciante.report.js` (cálculo) y `cierreAnunciantePdf.js` (diseño, `@react-pdf/renderer` con `import()` por Node 16). Criterio **provisional, pendiente de revisión del equipo**:
+  - El mes se arma por las **fechas de cada reporte**, no por `campanas.mes`.
+  - A facturar = `reportes.presupuesto` (contratado), NO el "gastado" estimado. Si cruza de mes, se prorratea por días con diferencia de acumulados (la suma de los meses es exacta).
+  - Solo reportes/campañas/categorías activos; los reportes activos en campaña o categoría inactiva se avisan y no se suman.
+  - Sin impuestos, comisiones, mark up ni reajuste (la app nueva no los edita).
+- **Tipo de cambio** (`services/exchangeRateService.js`, ajuste `moneda/usd_bob`, tarjeta en Configuraciones > Generales, solo superadmin, rutas `/system_settings/exchange_rate`): automático (oficial del BCB desde su página; respaldo `api.factura.bo` y `apibcb.cucu.bo`) o manual. Sin conexión usa el último guardado y avisa. La página del BCB es HTML: si cambia su diseño pasa a las otras fuentes. Todo se maneja en dólares; solo las campañas con moneda `Bs.` se convierten, con el cambio **actual** (no hay histórico).
+
+## PENDIENTE: resultados comerciales vinculados a Google Sheets (en espera de respuestas)
+
+**Estado (2026-11-28):** solo analizado, nada implementado. Las 6 preguntas ya se enviaron a quien lo pidió. Cuando lleguen las respuestas, partir de esta nota.
+
+**Pedido original:** "¿Es posible vincular Google Sheets o cargar manualmente resultados comerciales en reportes finales y summaries? Ej.: ventas o reuniones generadas por campañas de Meta Ads con objetivo de mensajes."
+
+**Entendimiento (por confirmar):** tener registrados y relacionados con la campaña o el reporte los datos que se anotan en Google Sheets. El usuario cree que no importa qué datos sean ni se harán cálculos con ellos.
+
+**Preguntas enviadas:**
+1. ¿Basta con vincular la hoja y abrirla con un botón, o necesitan que sus datos aparezcan dentro de los reportes finales y summaries?
+2. ¿Necesitan seguir usando Google Sheets, o les serviría registrar esos datos directamente en la plataforma?
+3. Si usan Google Sheets, ¿la hoja se debe vincular a cada campaña o a cada reporte?
+4. ¿Tienen una hoja por campaña, por cliente o una general? ¿Pueden compartir un ejemplo, sin datos personales?
+5. ¿Quién podrá ver y vincular esos datos? ¿El cliente también podrá verlos?
+6. Cuando hablan de "reportes finales y summaries", ¿a cuáles se refieren?
+
+**Según la respuesta 1:** solo abrir → guardar el enlace en la campaña o el reporte y un botón (los permisos los maneja Google). Mostrar en informes → importar o leer la hoja (compartirla con una cuenta de servicio, sin hacerla pública; sincronizar sin duplicar); depende del formato real de la hoja (respuesta 4).
+
+**Lo que ya existe:** columna "Conversiones" editable por reporte en Seguimiento (`reportes.conversiones`; sale como "Lead" en el Summary del cliente y su Excel); sesiones y conversiones manuales por campaña con etiqueta editable (Funnel de Conversión, solo las cambia el superadmin). No hay vínculo con Google Sheets para esto; `googleapis` ya está instalado (lo usa el Gestor de Contratos).
+
+## Seguimiento: filtro de mes
+
+`buildTrackingQuery` (`controllers/campaign_manager/seguimiento.js`, pantalla y Excel) muestra todo reporte que corra **al menos un día** en el mes (`fecha_ini <= último día` y `fecha_fin >= primer día`). Antes exigía que empezara y terminara dentro del mes y ocultaba las pautas que cruzan de mes (caso Toyota, reporte del 31/10 al 30/11: no salía en ningún mes). Un reporte que cruza varios meses sale en cada uno con su **presupuesto completo** (a propósito, es control de pautas): no sumar totales entre meses. Para facturar está el "Cierre por anunciante", que prorratea. El sistema anterior usaba "empieza o termina en el mes".

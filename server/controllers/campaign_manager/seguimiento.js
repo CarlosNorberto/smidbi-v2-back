@@ -30,9 +30,14 @@ const buildTrackingQuery = (req) => {
     if (platform_id) {
         general_where.id_plataforma = platform_id;
     }
+    // Filtro de mes: todo reporte que corra AL MENOS UN DÍA en el mes, aunque empiece antes o termine después (el primer y el
+    // último día cuentan). Uno que cruza varios meses sale en cada uno, con su presupuesto completo. Las fechas se comparan
+    // como texto 'AAAA-MM-DD' para que no influya la zona horaria.
     if (month && year) {
-        general_where.fecha_ini = { [md.Sequelize.Op.gte]: new Date(year, month - 1, 1) };
-        general_where.fecha_fin = { [md.Sequelize.Op.lte]: new Date(year, month, 0) };
+        const firstDay = `${Number(year)}-${String(Number(month)).padStart(2, '0')}-01`;
+        const lastDay = `${firstDay.slice(0, 8)}${new Date(Date.UTC(year, month, 0)).getUTCDate()}`;
+        general_where.fecha_ini = { [md.Sequelize.Op.lte]: lastDay };
+        general_where.fecha_fin = { [md.Sequelize.Op.gte]: firstDay };
     }
     if (companie_ids && companie_ids.length > 0) {
         if (typeof companie_ids === 'string')
