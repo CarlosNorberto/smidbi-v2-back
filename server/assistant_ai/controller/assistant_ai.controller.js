@@ -6,6 +6,22 @@ const { generateClarification,
 const generateResponse = require('../services/responder.service');
 const executeTool = require('../tools/executor');
 const { getNeeds, getTool, getNeutralQuestion } = require('../config/intents');
+const { answerTopics, detectTopics, topicByIntent } = require('../topics');
+const { normalize } = require('../topics/text');
+const { MODULES, hasModule } = require('../../auth/modules');
+
+// "¿Qué vence esta semana?" sin decir de qué se refiere a campañas; a quien también maneja contratos se le indica cómo
+// preguntar por ellos.
+const CONTRACTS_HINT = '\n\n_Si te referías a contratos, pregunta por ejemplo: «¿Qué contratos vencen este mes?»._';
+const wantsContractsHint = (question, tool, user) => tool === 'get_expiring_campaigns'
+    && hasModule(user, MODULES.CONTRACTS)
+    && !/\b(campanas?|reportes?)\b/.test(normalize(question));
+
+// Temas, además de los de campañas, sobre los que este usuario puede preguntar (para el aviso de "fuera de alcance").
+const extraTopics = (user) => [
+    hasModule(user, MODULES.CONTRACTS) && 'Contratos de servicio',
+    hasModule(user, MODULES.LEADS) && 'Prospectos del CRM',
+].filter(Boolean);
 
 async function handleChat(req, res) {
     try {
@@ -16,8 +32,20 @@ async function handleChat(req, res) {
             return res.status(400).json({ error: 'Question is required' });
         }
 
+        // ── 0. Temas de un módulo (contratos, prospectos) reconocidos por sus palabras. El permiso se comprueba antes de
+        // llamar a la IA. Una selección de una aclaración de campañas (selection_id) no se reinterpreta.
+        const topics = selection_id ? [] : detectTopics(question);
+        if (topics.length) {
+            return res.json(await answerTopics({ question, topics, currentUser }));
+        }
+
         // ── 1. Extract intent and entities from question ──
         const entities = await extractEntities(question);
+        // La IA reconoció un tema de módulo en una pregunta que no usa sus palabras.
+        const topicByAI = selection_id ? null : topicByIntent(entities.intent);
+        if (topicByAI) {
+            return res.json(await answerTopics({ question, topics: [topicByAI], currentUser }));
+        }
         // "Mis campañas activas" a veces se clasifica como "campañas activas de un cliente" sin que la pregunta nombre ninguna
         // empresa: no hay a quién buscar y respondía "no se encontró". Sin empresa, es el resumen de las campañas del usuario.
         if (entities.intent === 'active_campaigns' && !entities.company_name) {
@@ -45,8 +73,9 @@ async function handleChat(req, res) {
         // ── 3. No context needed → go directly to tool ──
         if (needs.length === 0) {
             const data = await executeTool([{ tool, params: { entities, days_ahead: entities.days_ahead ?? 7, currentUser } }]);
-            const response = await generateResponse(question, data);
-            return res.status(200).json({ type: 'response', message: response });
+            const response = await generateResponse(question, data, false, extraTopics(currentUser));
+            const hint = wantsContractsHint(question, tool, currentUser) ? CONTRACTS_HINT : '';
+            return res.status(200).json({ type: 'response', message: response + hint });
         }
 
         // ── 4. Search context in DB ──

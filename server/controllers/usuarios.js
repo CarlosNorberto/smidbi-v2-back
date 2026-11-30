@@ -1,4 +1,5 @@
 const md = require('../models');
+const { MODULE_KEYS, FULL_ACCESS_ROLES } = require('../auth/modules');
 const bcrypt = require('bcrypt');
 // Los hashes se generan como "$2a$" (no "$2b$", el valor por defecto de `bcrypt`): la app antigua comparte la tabla
 // `usuarios` y su librería (bcrypt-nodejs) no puede verificar "$2b$", así que esos usuarios no podían entrar en ella.
@@ -33,7 +34,13 @@ const getAll = async (req, res) => {
             usuarios = usuarios.filter((u) => u.role?.rol !== 'hidden');
         }
 
-        res.status(200).json(usuarios);
+        // Los módulos (como lista de nombres) solo los ve quien administra usuarios: esta lista también alimenta los
+        // selectores de responsable de otras pantallas.
+        const showModules = FULL_ACCESS_ROLES.includes(req.user.role?.rol);
+        res.status(200).json(usuarios.map((u) => {
+            const { modules, ...data } = u.toJSON();
+            return showModules ? { ...data, modules: (modules ?? []).map((m) => m.modulo) } : data;
+        }));
     } catch (error) {
         res.status(500).json({ message: `Error al obtener los usuarios: ${error.message}` });
     }
@@ -65,6 +72,16 @@ const getRoles = async (req, res) => {
 const saveUpdate = async (req, res) => {
     try {
         let { id, nombre, usuario, email, time_zone, password, activo, role_id, phone } = req.body;
+        // Módulos asignados (ver auth/modules.js). Si no viene, no se tocan. Se valida antes de escribir nada.
+        let { modules } = req.body;
+        if (modules !== undefined && modules !== null) {
+            if (!Array.isArray(modules) || modules.some((key) => !MODULE_KEYS.includes(key))) {
+                return res.status(400).json({ message: 'La lista de módulos no es válida.' });
+            }
+            modules = [...new Set(modules)];
+        } else {
+            modules = undefined;
+        }
         let usuarioRecord;
         // Espacios al inicio/fin del nombre de usuario harían que el login no lo encuentre.
         nombre = typeof nombre === 'string' ? nombre.trim() : nombre;
@@ -109,9 +126,15 @@ const saveUpdate = async (req, res) => {
                 return res.status(400).json({ message: 'No tiene permisos para asignar o modificar ese rol.' });
             }
         }
+        // Al editar, la contraseña en blanco significa "no cambiarla". El formulario envía `password: ''`: si eso llegara al
+        // update se guardaría vacía y el usuario ya no podría entrar (en ninguna de las dos apps).
         if (password){
             const salt = await bcrypt.genSalt(10, HASH_VERSION);
             password = await bcrypt.hash(password, salt);
+        } else if (!usuarioRecord) {
+            return res.status(400).json({ message: 'La contraseña es obligatoria para un usuario nuevo.' });
+        } else {
+            password = undefined;
         }
         if (!role_id) {
             // Rol por defecto: 'user', el más restringido. Se busca por nombre porque el id cambia entre entornos.
@@ -126,13 +149,33 @@ const saveUpdate = async (req, res) => {
             }
             phone = digits ? `+${/^[67]\d{7}$/.test(digits) ? `591${digits}` : digits}` : null;
         }
-        if (usuarioRecord) {
-            let usuario_modificacion = req.user ? req.user.id : null;
-            await usuarioRecord.update({ nombre, usuario, email, time_zone, password, activo, usuario_modificacion, role_id, ...(phone !== undefined && { phone }) });
-        } else {
-            let usuario_creacion = req.user ? req.user.id : null;
-            usuarioRecord = await md.usuarios.create({ nombre, usuario, email, time_zone, password, activo, usuario_creacion, role_id, phone });
+        // admin y superadmin tienen todos los módulos: lo que venga en `modules` no se guarda (y lo que ya tuvieran se
+        // conserva, para que vuelva a valer si dejan de ser administradores).
+        if (modules !== undefined) {
+            const role = await md.roles.findByPk(role_id, { attributes: ['rol'] });
+            if (role && FULL_ACCESS_ROLES.includes(role.rol)) modules = undefined;
         }
+        // El usuario y sus módulos se guardan juntos: si algo falla no queda a medias.
+        await md.sequelize.transaction(async (transaction) => {
+            if (usuarioRecord) {
+                let usuario_modificacion = req.user ? req.user.id : null;
+                await usuarioRecord.update({ nombre, usuario, email, time_zone, ...(password && { password }), activo, usuario_modificacion, role_id, ...(phone !== undefined && { phone }) }, { transaction });
+            } else {
+                let usuario_creacion = req.user ? req.user.id : null;
+                usuarioRecord = await md.usuarios.create({ nombre, usuario, email, time_zone, password, activo, usuario_creacion, role_id, phone }, { transaction });
+            }
+            if (modules !== undefined) {
+                // Solo se quita y se agrega lo que cambió (así cada fila conserva desde cuándo la tiene).
+                const current = await md.usuarios_modulos.findAll({ where: { usuario_id: usuarioRecord.id }, transaction });
+                const currentKeys = current.map((m) => m.modulo);
+                for (const row of current) {
+                    if (!modules.includes(row.modulo)) await row.destroy({ transaction });
+                }
+                for (const modulo of modules.filter((key) => !currentKeys.includes(key))) {
+                    await md.usuarios_modulos.create({ usuario_id: usuarioRecord.id, modulo }, { transaction });
+                }
+            }
+        });
         res.status(200).json(usuarioRecord);
     } catch (error) {
         res.status(500).json({ message: `Error al guardar el usuario: ${error.message}` });

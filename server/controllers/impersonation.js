@@ -1,5 +1,6 @@
 const md = require('../models');
 const { logStart, logExit } = require('../services/impersonationService');
+const { sessionPayload: payload } = require('../auth/session_payload');
 
 // "Ingresar como" (solo superadmin, ver routes/index.js): cambia la sesión actual por la de otro usuario y permite volver.
 // Todo lo que se haga mientras tanto queda a nombre del otro usuario y se registra en system_events a nombre del
@@ -9,16 +10,6 @@ const { logStart, logExit } = require('../services/impersonationService');
 
 const MAX_IMPERSONATION_MS = 8 * 60 * 60 * 1000; // una sesión de suplantación dura como máximo 8 horas
 const USER_ATTRIBUTES = ['id', 'email', 'usuario', 'nombre', 'time_zone', 'activo'];
-
-// Misma forma que la respuesta del login; `impersonator` solo existe mientras dura la suplantación.
-const payload = (user, impersonator = null) => ({
-    id: user.id,
-    user_name: user.usuario,
-    name: user.nombre,
-    time_zone: user.time_zone,
-    role: user.role?.rol || null,
-    ...(impersonator && { impersonator: { id: impersonator.id, name: impersonator.name } }),
-});
 
 // `req.login` crea una sesión nueva (protección contra fijación de sesión): se vuelve a fijar la duración de la cookie.
 const setCookieMaxAge = (req, maxAge) => {

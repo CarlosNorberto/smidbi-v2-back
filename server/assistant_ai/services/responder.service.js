@@ -1,6 +1,6 @@
 const { getAI } = require('../providers');
 
-const generateResponse = async (question, data, fromSelection = false) => {
+const generateResponse = async (question, data, fromSelection = false, extraTopics = []) => {
     const ai = await getAI();
 
     const isOutOfScope = Object.values(data).some(d => d?.out_of_scope === true);
@@ -17,7 +17,8 @@ const generateResponse = async (question, data, fromSelection = false) => {
                         - Campañas y reportes
                         - Clientes y empresas
                         - KPIs y métricas
-                        - Presupuestos
+                        - Presupuestos${extraTopics.map((topic) => `
+                        - ${topic}`).join('')}
                         Redacta un mensaje amigable informando esto y lista los temas disponibles.
                         Responde en formato JSON SOLO con: { "message": "..." }`,
             user: `Pregunta fuera de scope: "${question}"`,

@@ -1,5 +1,5 @@
-const { sessionAuth, requireRole } = require('../../auth/middleware');
-const { CONTRACT_MANAGER_ROLES } = require('../../auth/roles');
+const { sessionAuth, requireModule } = require('../../auth/middleware');
+const { MODULES } = require('../../auth/modules');
 const contracts = require('../../controllers/contract_manager/contracts');
 const signed_contracts = require('../../controllers/contract_manager/signed_contracts');
 const application_status = require('../../controllers/contract_manager/application_status');
@@ -26,8 +26,8 @@ const uploadContract = multer({
 
 module.exports = (app) => {
     // TODO el Gestor de Contratos (ver y administrar, incluido eliminar) es solo del rol "contracts" y de admin y
-    // superadmin. Un usuario con otro rol no ve ni el menú ni los datos (ver auth/roles.js).
-    const access = [sessionAuth, requireRole(...CONTRACT_MANAGER_ROLES)];
+    // superadmin. Quien no tiene el módulo no ve ni el menú ni los datos (ver auth/modules.js).
+    const access = [sessionAuth, requireModule(MODULES.CONTRACTS)];
 
     // CONTRACTS
     app.get(process.env.PREFIX_API + '/contracts/all', ...access, contracts.getAll);

@@ -69,11 +69,26 @@ const INTENTS = {
         keywords: 'presupuesto global, presupuesto total, todos los presupuestos',
         neutral_question: 'Dame el resumen de presupuestos'
     },
+    // Temas de otros módulos: no usan herramientas de campañas (ver topics/index.js, que además comprueba el permiso).
+    contracts_topic: {
+        needs: [],
+        tool: null,
+        description: 'Preguntas sobre los CONTRATOS de servicio firmados con clientes en el Gestor de Contratos: su vigencia o vencimiento, estado de la solicitud, responsable o adendas. SOLO si la pregunta trata claramente de contratos; el vencimiento o estado de campañas y reportes NO es esto.',
+        keywords: 'contrato, adenda, firma del contrato, renovación del contrato',
+        neutral_question: null
+    },
+    prospects_topic: {
+        needs: [],
+        tool: null,
+        description: 'Preguntas sobre PROSPECTOS u oportunidades comerciales del CRM (posibles clientes de la agencia): etapa de venta, temperatura del prospecto, seguimientos, último contacto o reuniones comerciales. Los "leads" que genera una campaña NO son esto.',
+        keywords: 'prospecto, posible cliente, oportunidad de venta, seguimiento comercial, embudo',
+        neutral_question: null
+    },
     unknown: {
         needs: [],
         tool: 'handle_unknown',
         description: 'SOLO usar cuando la pregunta es completamente ajena al marketing: clima, geografía, cocina, deportes, política.',
-        keywords: 'clima, temperatura, capital, país, receta, partido, elecciones',
+        keywords: 'clima, pronóstico del tiempo, capital, país, receta, partido, elecciones',
         neutral_question: null
     },
     my_campaigns_status: {

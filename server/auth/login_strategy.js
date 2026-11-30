@@ -3,6 +3,8 @@ const LocalStrategy = require('passport-local').Strategy;
 const md = require('../models');
 const { Op } = require('sequelize');
 const Sequelize = require('sequelize');
+const { sessionAuth } = require('./middleware');
+const { sessionPayload } = require('./session_payload');
 
 const LoginLocalStrategy = (app) => {
     passport.use(new LocalStrategy({
@@ -53,15 +55,14 @@ const LoginLocalStrategy = (app) => {
                     req.session.cookie.expires = false;
                     req.session.cookie.maxAge = null;
                 }
-                res.status(200).send({
-                    id: user.id,
-                    user_name: user.usuario,
-                    name: user.nombre,
-                    time_zone: user.time_zone,
-                    role: user.role?.rol || null,
-                });
+                res.status(200).send(sessionPayload(user));
             });
         })(req, res, next);
+    });
+    // Datos actuales de la sesión: el frontend los vuelve a pedir para que un cambio de rol o de módulos se refleje en
+    // el menú sin tener que cerrar sesión (el servidor ya lo aplica desde la siguiente petición).
+    app.get(process.env.PREFIX_API + '/auth/me', sessionAuth, (req, res) => {
+        res.status(200).send(sessionPayload(req.user, req.session.impersonator));
     });
     app.post(process.env.PREFIX_API + '/auth/logout', (req, res, next) => {
         req.logout(err => {
@@ -81,7 +82,7 @@ passport.serializeUser((user, done) => {
 
 passport.deserializeUser(async (id, done) => {
     try {        
-        let user = await md.usuarios.scope('withRole').findByPk(id, { attributes: ['id', 'email', 'nombre', 'time_zone', 'activo'] });
+        let user = await md.usuarios.scope('withRole').findByPk(id, { attributes: ['id', 'email', 'usuario', 'nombre', 'time_zone', 'activo'] });
         // Si el usuario se desactivó (o ya no existe) la sesión abierta deja de valer.
         done(null, user?.activo ? user : false);
     } catch (error) {

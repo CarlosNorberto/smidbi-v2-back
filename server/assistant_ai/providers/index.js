@@ -1,5 +1,6 @@
 const md = require('../../models');
 const { AiError } = require('./ai_error');
+const { powerKey, parsePower, activePair } = require('./power');
 
 // Capa aislada de conexión con la IA. El resto del asistente solo conoce:
 //
@@ -11,15 +12,17 @@ const { AiError } = require('./ai_error');
 //   Los fallos llegan siempre como AiError (sin crédito, clave inválida, límite, no disponible), sea cual sea el proveedor.
 //
 // Para sumar un proveedor (Claude, Gemini...): crear providers/<nombre>.provider.js con `create(apiKey)` que devuelva
-// { name, complete }, traducir sus errores a AiError, registrarlo en PROVIDERS y en KNOWN_SETTINGS del frontend
-// (system_settings_page.jsx). Cada proveedor tiene su propia clave en Configuraciones: <nombre>_api_key.
+// { name, complete }, traducir sus errores a AiError y registrarlo en PROVIDERS (debe exportar `LABEL`: así aparece solo
+// en la tarjeta "Asistente IA" de Configuraciones). Cada proveedor tiene su propia clave: <nombre>_api_key.
 //
 // Configuración (system_settings, módulo 'assistant_ai'):
 //   provider        proveedor activo (por defecto 'openai')
 //   <proveedor>_api_key   clave del proveedor (openai_api_key, ...)
-//   <proveedor>_model_smart / <proveedor>_model_fast   modelo de las respuestas / de las tareas cortas (opcionales: sin valor, el
-//                         proveedor usa los suyos). Se eligen en Configuraciones; allí se PRUEBAN antes de guardar y `resetAICache`
-//                         hace que valgan desde la siguiente pregunta. Un proveedor nuevo debe exportar `listModels` y `testModel`.
+//   <proveedor>_power     nivel de potencia y parejas de modelos (ver power.js). Se elige en Configuraciones; allí los modelos
+//                         se PRUEBAN antes de guardar y `resetAICache` hace que valgan desde la siguiente pregunta. Un proveedor
+//                         nuevo debe exportar `listModels`, `testModel` y `DEFAULT_LEVELS`.
+//   <proveedor>_model_smart / <proveedor>_model_fast   configuración anterior: solo se usa si todavía no hay `<proveedor>_power`;
+//                         sin ninguna de las dos, el proveedor usa sus modelos por defecto.
 const PROVIDERS = {
     openai: require('./openai.provider'),
 };
@@ -35,12 +38,22 @@ const readSetting = async (key) => {
     return typeof setting?.value === 'string' ? setting.value.trim() : '';
 };
 
-// Los modelos se eligen en Configuraciones (`<proveedor>_model_smart` para las respuestas y `<proveedor>_model_fast` para las
-// tareas cortas). Si no hay valor, el proveedor usa los suyos por defecto.
-const readModels = async (provider) => ({
-    smart: (await readSetting(`${provider}_model_smart`)) || undefined,
-    fast: (await readSetting(`${provider}_model_fast`)) || undefined,
-});
+// Nivel de potencia guardado (o null si no hay uno válido). Su valor es un objeto, no un texto como las demás.
+const readPower = async (provider) => {
+    const setting = await md.system_settings.findOne({ where: { module: MODULE, key: powerKey(provider), active: true } });
+    return parsePower(setting?.value);
+};
+
+// Modelos en uso: la pareja del nivel de potencia elegido; si no hay nivel guardado, la configuración anterior (lo que
+// esté vacío lo completa el proveedor con sus modelos por defecto).
+const readModels = async (provider) => {
+    const power = await readPower(provider);
+    if (power) return { ...activePair(power) };
+    return {
+        smart: (await readSetting(`${provider}_model_smart`)) || undefined,
+        fast: (await readSetting(`${provider}_model_fast`)) || undefined,
+    };
+};
 
 const getAI = async () => {
     const now = Date.now();
@@ -81,4 +94,22 @@ const getActiveProvider = async () => {
     return { name, apiKey, module: PROVIDERS[name] };
 };
 
-module.exports = { getAI, resetAICache, getActiveProvider, PROVIDER_NAMES: Object.keys(PROVIDERS), MODULE };
+// Potencia del proveedor activo, para la pantalla de Configuraciones. No necesita la clave de la IA.
+const getPowerInfo = async () => {
+    const name = (await readSetting('provider')) || DEFAULT_PROVIDER;
+    if (!PROVIDERS[name]) throw new AiError('AI_NOT_CONFIGURED', { provider: name });
+    const { DEFAULT_LEVELS, DEFAULT_MODELS } = PROVIDERS[name];
+    const stored = await readPower(name);
+    const models = await readModels(name);
+    return {
+        provider: name,
+        configured: !!stored,
+        level: stored?.level ?? 1,
+        levels: stored?.levels ?? DEFAULT_LEVELS,
+        defaults: DEFAULT_LEVELS,
+        effective: { fast: models.fast || DEFAULT_MODELS.fast, smart: models.smart || DEFAULT_MODELS.smart },
+        stored,
+    };
+};
+
+module.exports = { getAI, resetAICache, getActiveProvider, getPowerInfo, PROVIDERS, MODULE };

@@ -1,13 +1,15 @@
 const md = require('../models');
-const { resetAICache, getActiveProvider, MODULE: AI_MODULE } = require('../assistant_ai/providers');
+const { resetAICache, getActiveProvider, getPowerInfo, MODULE: AI_MODULE } = require('../assistant_ai/providers');
+const { Op } = require('sequelize');
+const { powerKey, parsePower, modelsToTest } = require('../assistant_ai/providers/power');
 const { AiError } = require('../assistant_ai/providers/ai_error');
 
 // ---- Modelos de la IA del asistente (equipo y cliente) -------------------------------------------------------------
-// `<proveedor>_model_smart` = modelo de las respuestas completas; `<proveedor>_model_fast` = modelo de las tareas cortas
-// (entender la pregunta, aclaraciones). Se cambian aquí y valen desde la siguiente pregunta. Antes de guardar, el modelo se
-// PRUEBA con una llamada real mínima: así nadie deja al asistente roto con un modelo que no existe o que no sirve para chatear.
-const MODEL_KEY_RE = /^[a-z]+_model_(smart|fast)$/;
-const isModelSetting = (module, key) => module === AI_MODULE && MODEL_KEY_RE.test(String(key || ''));
+// Todo lo del módulo del asistente (proveedor, API key y potencia) tiene sus propias rutas, que validan y prueban antes
+// de guardar (ver controllers/ai_config.js y getAiPower/saveAiPower aquí). Las rutas genéricas no lo leen ni lo escriben:
+// así la API key nunca llega al navegador.
+const isAiSetting = (module) => module === AI_MODULE;
+const AI_ELSEWHERE = 'Esto se configura en la tarjeta "Asistente IA" de Configuraciones > Generales.';
 
 // Explica en español, y sin términos técnicos, por qué OpenAI no aceptó el modelo.
 const explainModelError = (model, error) => {
@@ -46,6 +48,50 @@ const checkModel = async (value) => {
     }
 };
 
+const powerResponse = ({ stored, ...info }) => info;
+
+// GET /system_settings/ai_power — nivel de potencia, parejas de modelos de cada nivel y modelos en uso (solo superadmin).
+const getAiPower = async (req, res) => {
+    try {
+        res.json(powerResponse(await getPowerInfo()));
+    } catch (error) {
+        if (error instanceof AiError) return res.status(400).json({ error: error.message });
+        res.status(500).json({ error: 'Error interno del servidor: ' + error.message });
+    }
+};
+
+// PUT /system_settings/ai_power { level, levels } — prueba con una llamada real los modelos que hace falta (los que
+// cambiaron y los del nivel elegido si es nuevo) y solo guarda si todos funcionan.
+const saveAiPower = async (req, res) => {
+    try {
+        const power = parsePower(req.body);
+        if (!power) {
+            return res.status(400).json({ error: 'Elija un nivel del 1 al 3 e indique los dos modelos de cada nivel.' });
+        }
+        const info = await getPowerInfo();
+        const pending = modelsToTest(power, info.stored, info.defaults);
+        const problems = (await Promise.all(pending.map((model) => checkModel(model)))).filter(Boolean);
+        if (problems.length) {
+            return res.status(400).json({ error: [...new Set(problems)].join(' ') });
+        }
+        const key = powerKey(info.provider);
+        const existing = await md.system_settings.findOne({ where: { module: AI_MODULE, key } });
+        if (existing) {
+            await existing.update({ value: power, active: true, updated_at: new Date() });
+        } else {
+            await md.system_settings.create({
+                module: AI_MODULE, key, value: power, active: true,
+                description: 'Nivel de potencia del asistente IA y parejas de modelos de cada nivel',
+            });
+        }
+        resetAICache();
+        res.json(powerResponse(await getPowerInfo()));
+    } catch (error) {
+        if (error instanceof AiError) return res.status(400).json({ error: error.message });
+        res.status(500).json({ error: 'Error interno del servidor: ' + error.message });
+    }
+};
+
 // GET /system_settings/ai_models — modelos de chat de la cuenta de la IA y los que están en uso (solo superadmin).
 const getAiModels = async (req, res) => {
     try {
@@ -68,8 +114,8 @@ const getAiModels = async (req, res) => {
 const getAll = async (req, res) => {
     try {
         const { module } = req.query;
-        const where = {};
-        if (module) where.module = module;
+        const where = { module: { [Op.ne]: AI_MODULE } };
+        if (module) where.module = { [Op.and]: [{ [Op.eq]: module }, { [Op.ne]: AI_MODULE }] };
         const settings = await md.system_settings.findAll({
             where,
             order: [['module', 'ASC'], ['key', 'ASC']],
@@ -86,7 +132,7 @@ const getById = async (req, res) => {
     try {
         const { id } = req.params;
         const setting = await md.system_settings.findByPk(id);
-        if (!setting) {
+        if (!setting || isAiSetting(setting.module)) {
             return res.status(404).json({ error: 'Configuración no encontrada' });
         }
         res.json(setting);
@@ -105,9 +151,8 @@ const create = async (req, res) => {
                 .status(400)
                 .json({ error: 'module, key y value son requeridos' });
         }
-        if (isModelSetting(module, key) && (active ?? true)) {
-            const problem = await checkModel(value);
-            if (problem) return res.status(400).json({ error: problem });
+        if (isAiSetting(module)) {
+            return res.status(400).json({ error: AI_ELSEWHERE });
         }
         const newSetting = await md.system_settings.create({
             module,
@@ -116,7 +161,6 @@ const create = async (req, res) => {
             description,
             active: active ?? true,
         });
-        if (module === AI_MODULE) resetAICache();
         res.status(201).json(newSetting);
     } catch (error) {
         if (error.name === 'SequelizeUniqueConstraintError') {
@@ -144,19 +188,10 @@ const update = async (req, res) => {
         if (value !== undefined) payload.value = value;
         if (description !== undefined) payload.description = description;
         if (active !== undefined) payload.active = active;
-        // Un modelo de IA se prueba antes de guardarlo (solo si cambia el modelo o se reactiva).
-        const finalModule = payload.module ?? setting.module;
-        const finalKey = payload.key ?? setting.key;
-        const finalValue = payload.value ?? setting.value;
-        const finalActive = payload.active ?? setting.active;
-        const modelChanged = finalValue !== setting.value || finalKey !== setting.key || (finalActive && !setting.active);
-        if (isModelSetting(finalModule, finalKey) && finalActive && modelChanged) {
-            const problem = await checkModel(finalValue);
-            if (problem) return res.status(400).json({ error: problem });
+        if (isAiSetting(setting.module) || isAiSetting(payload.module)) {
+            return res.status(400).json({ error: AI_ELSEWHERE });
         }
-        const touchesAI = setting.module === AI_MODULE || finalModule === AI_MODULE;
         await setting.update(payload);
-        if (touchesAI) resetAICache();
         res.json(setting);
     } catch (error) {
         if (error.name === 'SequelizeUniqueConstraintError') {
@@ -177,9 +212,10 @@ const remove = async (req, res) => {
         if (!setting) {
             return res.status(404).json({ error: 'Configuración no encontrada' });
         }
-        const wasAI = setting.module === AI_MODULE;
+        if (isAiSetting(setting.module)) {
+            return res.status(400).json({ error: AI_ELSEWHERE });
+        }
         await setting.destroy();
-        if (wasAI) resetAICache();
         res.json({ message: 'Configuración eliminada correctamente' });
     } catch (error) {
         res.status(500).json({
@@ -189,6 +225,8 @@ const remove = async (req, res) => {
 };
 
 module.exports = {
+    getAiPower,
+    saveAiPower,
     getAiModels,
     getAll,
     getById,

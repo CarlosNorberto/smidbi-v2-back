@@ -1,6 +1,7 @@
 const moment = require('moment-timezone');
 const md = require('../models');
 const { logEvent } = require('../services/systemEventService');
+const { hasModule } = require('./modules');
 
 /**
  * Middleware para autorizar las peticiones de sesión
@@ -17,6 +18,32 @@ const sessionAuth = async (req, res, next) => {
     }
 }
 
+// Un usuario con sesión que intenta algo que no le corresponde (URL escrita a mano, permisos cambiados...).
+const denyAccess = (req, res, reason) => {
+    logEvent({
+        level: 'warning',
+        category: 'seguridad',
+        source: `${req.method} ${req.originalUrl.split('?')[0]}`,
+        message: `Acceso denegado: ${reason}`,
+        req,
+        statusCode: 403,
+    });
+    res.status(403).send({ message: 'Acceso denegado. No tiene permisos suficientes.' });
+}
+
+/**
+ * Middleware para restringir el acceso a quienes tienen un módulo (admin y superadmin los tienen todos; ver
+ * auth/modules.js). Debe usarse después de sessionAuth, ya que depende de req.user.
+ * @param {string} moduleKey - Módulo requerido (MODULES.X)
+ * @returns {function} Middleware de Express
+ */
+const requireModule = (moduleKey) => (req, res, next) => {
+    if (hasModule(req.user, moduleKey)) {
+        return next();
+    }
+    denyAccess(req, res, `el usuario con rol "${req.user?.role?.rol ?? 'sin rol'}" no tiene el módulo "${moduleKey}"`);
+}
+
 /**
  * Middleware para restringir el acceso a un conjunto de roles. Debe usarse
  * después de sessionAuth, ya que depende de req.user.
@@ -28,16 +55,7 @@ const requireRole = (...allowedRoles) => (req, res, next) => {
     if (userRole && allowedRoles.includes(userRole)) {
         return next();
     }
-    // Un usuario con sesión que intenta algo que su rol no permite (URL escrita a mano, rol cambiado...).
-    logEvent({
-        level: 'warning',
-        category: 'seguridad',
-        source: `${req.method} ${req.originalUrl.split('?')[0]}`,
-        message: `Acceso denegado: el rol "${userRole ?? 'sin rol'}" no puede usar esta ruta (requiere: ${allowedRoles.join(', ')})`,
-        req,
-        statusCode: 403,
-    });
-    res.status(403).send({ message: 'Acceso denegado. No tiene permisos suficientes.' });
+    denyAccess(req, res, `el rol "${userRole ?? 'sin rol'}" no puede usar esta ruta (requiere: ${allowedRoles.join(', ')})`);
 }
 
 // Sesiones iniciadas con el link de acceso (`/auth/client/token/:token`)
@@ -122,6 +140,7 @@ const internalOrClientSessionAuth = async (req, res, next) => {
 module.exports = {
     sessionAuth,
     requireRole,
+    requireModule,
     clientSessionAuth,
     internalOrClientSessionAuth,
 };

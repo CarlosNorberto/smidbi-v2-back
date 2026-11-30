@@ -81,13 +81,21 @@ module.exports = (sequelize, DataTypes) => {
 
     Users.associate = (models) => {
         Users.belongsTo(models.roles, { foreignKey: 'role_id', as: 'role' });
+        Users.hasMany(models.usuarios_modulos, { foreignKey: 'usuario_id', as: 'modules' });
 
         // Scopes
+        // Rol y módulos: lo que necesitan las comprobaciones de acceso (auth/modules.js). Los módulos van en una consulta
+        // aparte (`separate`) para no alterar las búsquedas con `findOne` ni los listados.
         Users.addScope('withRole', {
             include: [{
                 model: models.roles,
                 as: 'role',
                 attributes: ['rol', 'descripcion']
+            }, {
+                model: models.usuarios_modulos,
+                as: 'modules',
+                attributes: ['usuario_id', 'modulo'],
+                separate: true
             }]
         });
     }

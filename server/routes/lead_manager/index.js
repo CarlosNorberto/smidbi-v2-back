@@ -1,5 +1,5 @@
-const { sessionAuth, requireRole } = require('../../auth/middleware');
-const { LEAD_MANAGER_ROLES } = require('../../auth/roles');
+const { sessionAuth, requireModule } = require('../../auth/middleware');
+const { MODULES } = require('../../auth/modules');
 const etapas = require('../../controllers/lead_manager/stages');
 const deals = require('../../controllers/lead_manager/deals');
 const estados = require('../../controllers/lead_manager/status');
@@ -13,8 +13,8 @@ const customer_temperature = require('../../controllers/lead_manager/customer_te
 
 module.exports=(app)=>{
 
-    // TODO el CRM (leer y escribir, incluidas las etapas y temperaturas) es solo de admin, superadmin y el rol "leads".
-    const access = [sessionAuth, requireRole(...LEAD_MANAGER_ROLES)];
+    // TODO el CRM (leer y escribir, incluidas las etapas y temperaturas) es solo de quienes tienen el módulo "leads" (admin y superadmin siempre).
+    const access = [sessionAuth, requireModule(MODULES.LEADS)];
 
     // STAGES (ETAPAS)
     app.get(process.env.PREFIX_API + '/lead_manager/stages/all', ...access, etapas.getAll);   
