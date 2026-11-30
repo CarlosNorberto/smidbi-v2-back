@@ -1,5 +1,8 @@
 const md = require('../models');
 const bcrypt = require('bcrypt');
+// Los hashes se generan como "$2a$" (no "$2b$", el valor por defecto de `bcrypt`): la app antigua comparte la tabla
+// `usuarios` y su librería (bcrypt-nodejs) no puede verificar "$2b$", así que esos usuarios no podían entrar en ella.
+const HASH_VERSION = 'a';
 const { Op } = require('sequelize');
 const Sequelize = require('sequelize');
 
@@ -107,7 +110,7 @@ const saveUpdate = async (req, res) => {
             }
         }
         if (password){
-            const salt = await bcrypt.genSalt(10);
+            const salt = await bcrypt.genSalt(10, HASH_VERSION);
             password = await bcrypt.hash(password, salt);
         }
         if (!role_id) {
@@ -148,7 +151,7 @@ const changePassword = async (req, res) => {
         if (!isMatch) {
             return res.status(400).json({ message: 'La contraseña actual es incorrecta.' });
         }
-        const salt = await bcrypt.genSalt(10);
+        const salt = await bcrypt.genSalt(10, HASH_VERSION);
         const hashedPassword = await bcrypt.hash(newPassword, salt);
         await usuarioRecord.update({ password: hashedPassword });
         res.status(200).json({ message: 'Contraseña actualizada correctamente.' });

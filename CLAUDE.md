@@ -253,3 +253,10 @@ Registro de los contratos de servicio con los clientes (empresas): quién los so
 ## Seguimiento: filtro de mes
 
 `buildTrackingQuery` (`controllers/campaign_manager/seguimiento.js`, pantalla y Excel) muestra todo reporte que corra **al menos un día** en el mes (`fecha_ini <= último día` y `fecha_fin >= primer día`). Antes exigía que empezara y terminara dentro del mes y ocultaba las pautas que cruzan de mes (caso Toyota, reporte del 31/10 al 30/11: no salía en ningún mes). Un reporte que cruza varios meses sale en cada uno con su **presupuesto completo** (a propósito, es control de pautas): no sumar totales entre meses. Para facturar está el "Cierre por anunciante", que prorratea. El sistema anterior usaba "empieza o termina en el mes".
+
+## Contraseñas de usuarios: siempre hash `$2a$`
+
+- La tabla `usuarios` la comparten este sistema y el antiguo (`smidbi_srv`). El antiguo verifica con **`bcrypt-nodejs`**, que **no entiende `$2b$`** (el formato por defecto de `bcrypt`): da error y responde "Acceso denegado". Por eso quien se creaba o cambiaba su contraseña aquí no podía entrar en el antiguo.
+- Regla: todo hash nuevo se genera con `bcrypt.genSalt(10, 'a')` (`HASH_VERSION` en `controllers/usuarios.js`). **Un lugar nuevo que guarde contraseñas de usuarios debe usarlo.** Se puede quitar cuando el sistema antiguo deje de usarse. Este sistema verifica los dos formatos.
+- La migración `20261130010000-normalize-password-hash-prefix.js` convirtió los `$2b$` existentes cambiando solo el prefijo (mismo resultado para contraseñas de hasta 72 bytes); nadie tuvo que cambiar su contraseña.
+- Otra diferencia que puede impedir el ingreso al antiguo: este sistema ignora mayúsculas y espacios en el nombre de usuario; el antiguo exige escribirlo exacto (y además `activo` y sin `fecha_eliminacion`).
