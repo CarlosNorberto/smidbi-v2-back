@@ -63,6 +63,7 @@ module.exports = (app) => {
     app.post(process.env.PREFIX_API + '/reports/all/:page/:limit', sessionAuth, reportes.getAll);
     app.post(process.env.PREFIX_API + '/reports/save', sessionAuth, reportes.saveUpdate);
     app.post(process.env.PREFIX_API + '/reports/copy', sessionAuth, reportes.copyReport);
+    app.post(process.env.PREFIX_API + '/reports/move', sessionAuth, reportes.moveReport);
     app.put(process.env.PREFIX_API + '/reports/enable_disable/:id', sessionAuth, reportes.enableDisableReport);
     app.delete(process.env.PREFIX_API + '/reports/delete/:id', sessionAuth, reportes.deleteReport);
 
@@ -101,6 +102,8 @@ module.exports = (app) => {
 
     // MAPA
     app.get(process.env.PREFIX_API + '/reports/map/:report_id', sessionAuth, reportes.getMapByReportID);
+    // Cargar el mapa es de superadmin y "hidden" (los mismos que ven la pestaña "Mapa País", ver hasFullReportView en el frontend).
+    app.put(process.env.PREFIX_API + '/reports/map/:report_id', sessionAuth, requireRole('superadmin', 'hidden'), reportes.saveMapByReportID);
 
     // PLATAFORMAS
     app.get(process.env.PREFIX_API + '/platforms/all', sessionOrReportToken(scopes.catalog), plataformas.getAll);

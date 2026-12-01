@@ -511,6 +511,39 @@ const isValidDateOnly = (value) => {
     return !Number.isNaN(parsed.getTime()) && format(parsed, 'yyyy-MM-dd') === value;
 };
 
+// Campaña destino al copiar o mover un reporte. Debe existir y quien lo hace debe poder gestionarla: un usuario con rol "user"
+// solo puede llevar reportes a campañas de sus propias empresas; admin y superadmin, a cualquiera (el reporte pasa a ser del
+// responsable de la empresa destino, ver getCampaignOwnerId). Devuelve la campaña, o responde el error y devuelve null.
+const resolveTargetCampaign = async (req, res, rawId, transaction) => {
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ message: 'La campaña destino no es válida.' });
+        return null;
+    }
+    const campana = await md.campanas.findByPk(id, {
+        attributes: ['id', 'activo'],
+        include: [{
+            model: md.categorias, as: 'categoria', attributes: ['id', 'activo'],
+            include: [{ model: md.empresas, as: 'empresa', attributes: ['id', 'activo'] }],
+        }],
+        transaction,
+    });
+    if (!campana) {
+        res.status(404).json({ message: 'No se encontró la campaña destino.' });
+        return null;
+    }
+    if (!(await canManageCampaign(req.user, id))) {
+        denyAccess(res);
+        return null;
+    }
+    // El destino debe estar habilitado en los tres niveles (el buscador del frontend tampoco los ofrece).
+    if (campana.activo === false || campana.categoria?.activo === false || campana.categoria?.empresa?.activo === false) {
+        res.status(400).json({ message: 'La campaña destino, su categoría o su empresa están deshabilitadas.' });
+        return null;
+    }
+    return campana;
+};
+
 const copyReport = async (req, res) => {
     const transaction = await md.sequelize.transaction();
     try {
@@ -551,13 +584,20 @@ const copyReport = async (req, res) => {
 
         // Una copia nace activa, salvo que su campaña esté inactiva: un reporte no puede estar
         // activo bajo una campaña inactiva (ver la regla de reactivación en enableDisableReport).
-        const campana = await md.campanas.findByPk(sourceReport.id_campana, { attributes: ['activo'], transaction });
+        // Campaña destino: por defecto la del original; si se indica otra (`id_campana`), debe existir y el usuario debe
+        // poder gestionarla (la categoría y la empresa salen de la campaña).
+        const targetCampaignId = req.body.id_campana ? Number(req.body.id_campana) : sourceReport.id_campana;
+        const campana = await resolveTargetCampaign(req, res, targetCampaignId, transaction);
+        if (!campana) {
+            await transaction.rollback();
+            return;
+        }
         const overrides = {
             nombre,
-            id_campana: sourceReport.id_campana,
-            activo: !campana || campana.activo !== false,
-            // La copia queda a nombre del responsable de la empresa, no de quien copia.
-            id_usuario: (await getCampaignOwnerId(sourceReport.id_campana)) ?? req.user.id,
+            id_campana: targetCampaignId,
+            activo: true,
+            // La copia queda a nombre del responsable de la empresa destino, no de quien copia.
+            id_usuario: (await getCampaignOwnerId(targetCampaignId)) ?? req.user.id,
         };
         if (fecha_ini) {
             overrides.fecha_ini = fecha_ini;
@@ -579,6 +619,41 @@ const copyReport = async (req, res) => {
     } catch (error) {
         await transaction.rollback();
         res.status(500).json({ message: `Error al copiar el reporte: ${error.message}` });
+    }
+};
+
+// POST /reports/move { id, id_campana }: cambia un reporte de campaña (y de categoría/empresa, que salen de la campaña). Mismas
+// reglas que al copiar. El reporte pasa a ser del responsable de la empresa destino. El destino debe estar habilitado. Sus datos no se tocan.
+const moveReport = async (req, res) => {
+    try {
+        const { id } = req.body;
+        if (!Number.isInteger(Number(id))) {
+            return res.status(400).json({ message: 'Debe indicar el reporte a mover.' });
+        }
+        const report = await md.reportes.findByPk(id);
+        if (!report) {
+            return res.status(404).json({ message: 'No se encontró el reporte a mover' });
+        }
+        if (!(await canManageReport(req.user, report.id))) {
+            return denyAccess(res);
+        }
+        const campana = await resolveTargetCampaign(req, res, req.body.id_campana);
+        if (!campana) return;
+        if (campana.id === report.id_campana) {
+            return res.status(400).json({ message: 'El reporte ya está en esa campaña.' });
+        }
+        await report.update({
+            id_campana: campana.id,
+            id_usuario: (await getCampaignOwnerId(campana.id)) ?? report.id_usuario,
+            usuario_modificacion: req.user.id,
+            fecha_modificacion: new Date(),
+        });
+        res.status(200).json({
+            message: 'Reporte movido correctamente',
+            data: report,
+        });
+    } catch (error) {
+        res.status(500).json({ message: `Error al mover el reporte: ${error.message}` });
     }
 };
 
@@ -1311,63 +1386,68 @@ const updateViewAd = async (req, res) => {
     }
 };
 
+// Mapa "Ciudades" del Panel de Campaña: el porcentaje de cada departamento de Bolivia, cargado a mano por reporte (no se
+// calcula de las segmentaciones geográficas). El sistema nuevo solo tiene el modelo de Bolivia (`id_mapa` 1, único que
+// dibuja el Panel); `reportes.id_mapa` admite otros países (tabla `mapas`) pero no se leen ni se guardan aquí.
+const MAP_BOLIVIA_KEYS = ['lapaz', 'cochabamba', 'santacruz', 'oruro', 'potosi', 'sucre', 'tarija', 'beni', 'pando']; // sucre = Chuquisaca
+const BOLIVIA_MAP_ID = 1;
+
+const mapValues = (row) => Object.fromEntries(MAP_BOLIVIA_KEYS.map((key) => [key, Number(row[key]) || 0]));
+
+// GET /reports/map/:report_id -> { id_mapa, supported, values } (values = null si el reporte aún no tiene mapa cargado)
 const getMapByReportID = async (req, res) => {
     try {
         const { report_id } = req.params;
-        const report = await md.reportes.findOne({
-            where: {
-                id: report_id,
-            },
-            attributes: ['id_mapa'],
-        });
+        const report = await md.reportes.findOne({ where: { id: report_id }, attributes: ['id', 'id_mapa'] });
         if (!report) {
-            return res
-                .status(400)
-                .json({ message: `Reporte no encontrado con ID ${report_id}` });
+            return res.status(404).json({ message: `Reporte no encontrado con ID ${report_id}` });
         }
-        let model = null;
-        if (report.id_mapa === 1) {
-            // Bolivia
-            model = md.mapa_bolivia;
-        } else if (report.id_mapa === 2) {
-            // Ontario GTA
-            model = md.mapa_ontario_gta;
-        } else if (report.id_mapa === 3) {
-            // Paraguay
-            model = md.mapa_paraguay;
-        } else if (report.id_mapa === 4) {
-            // USA
-            model = md.mapa_usa;
-        } else if (report.id_mapa === 5) {
-            // Ecuador
-            model = md.mapa_ecuador;
-        } else if (report.id_mapa === 6) {
-            // Argentina
-            model = md.mapa_argentina;
-        } else {
-            return res.status(400).json({
-                message: `Mapa no encontrado con ID ${report.id_mapa}`,
-            });
+        if (report.id_mapa !== BOLIVIA_MAP_ID) {
+            return res.status(200).json({ id_mapa: report.id_mapa, supported: false, values: null });
         }
-        const map_data = await model.findOne({
-            where: {
-                id_reporte: report_id,
-            },
-            attributes: {
-                exclude: [
-                    'usuario_creacion',
-                    'usuario_modificacion',
-                    'usuario_eliminacion',
-                    'fecha_modificacion',
-                    'fecha_eliminacion',
-                ],
-            },
-        });
-        res.status(200).json(map_data);
+        const row = await md.mapa_bolivia.findOne({ where: { id_reporte: report.id }, attributes: MAP_BOLIVIA_KEYS });
+        res.status(200).json({ id_mapa: report.id_mapa, supported: true, values: row ? mapValues(row) : null });
     } catch (error) {
-        res.status(500).json({
-            message: `Error al obtener el mapa ${error.message}`,
+        res.status(500).json({ message: `Error al obtener el mapa ${error.message}` });
+    }
+};
+
+// PUT /reports/map/:report_id { values: { lapaz: 56, ... } } — solo superadmin y "hidden" (ver la ruta). Crea la fila del mapa si el
+// reporte no la tiene. Cada valor debe ser un entero de 0 a 100; lo que no venga no se toca (y en una fila nueva queda en 0).
+const saveMapByReportID = async (req, res) => {
+    try {
+        const { report_id } = req.params;
+        const values = req.body?.values;
+        if (!values || typeof values !== 'object' || Array.isArray(values)) {
+            return res.status(400).json({ message: 'Envíe los valores del mapa.' });
+        }
+        const keys = Object.keys(values);
+        const unknown = keys.filter((key) => !MAP_BOLIVIA_KEYS.includes(key));
+        if (!keys.length || unknown.length) {
+            return res.status(400).json({ message: unknown.length ? `Departamentos no válidos: ${unknown.join(', ')}.` : 'Envíe los valores del mapa.' });
+        }
+        const invalid = keys.filter((key) => !Number.isInteger(values[key]) || values[key] < 0 || values[key] > 100);
+        if (invalid.length) {
+            return res.status(400).json({ message: `Cada valor debe ser un entero de 0 a 100 (revise: ${invalid.join(', ')}).` });
+        }
+        const report = await md.reportes.findOne({ where: { id: report_id }, attributes: ['id', 'id_mapa'] });
+        if (!report) {
+            return res.status(404).json({ message: `Reporte no encontrado con ID ${report_id}` });
+        }
+        if (report.id_mapa !== BOLIVIA_MAP_ID) {
+            return res.status(400).json({ message: 'Este reporte usa un mapa que todavía no se puede editar aquí.' });
+        }
+        const data = Object.fromEntries(keys.map((key) => [key, values[key]]));
+        const saved = await md.sequelize.transaction(async (transaction) => {
+            const row = await md.mapa_bolivia.findOne({ where: { id_reporte: report.id }, transaction });
+            if (row) {
+                return row.update({ ...data, activo: true, usuario_modificacion: req.user.id, fecha_modificacion: new Date() }, { transaction });
+            }
+            return md.mapa_bolivia.create({ ...data, id_reporte: report.id, activo: true, usuario_creacion: req.user.id }, { transaction });
         });
+        res.status(200).json({ message: 'Mapa guardado con éxito', values: mapValues(saved) });
+    } catch (error) {
+        res.status(500).json({ message: `Error al guardar el mapa ${error.message}` });
     }
 };
 
@@ -2085,10 +2165,12 @@ module.exports = {
     deleteAdImage,
     updateViewAd,
     getMapByReportID,
+    saveMapByReportID,
     reporteDiasReview,
     getDashboardData,
     getSummaryForClientMenu,
     getClientSummaryRows,
     copyReport,
+    moveReport,
     copyReportWithChildren,
 };
