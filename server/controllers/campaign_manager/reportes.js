@@ -16,7 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const sharp = require('sharp');
 const cloudinary = require('cloudinary').v2;
-const { canManageReport, canManageCampaign, getCampaignOwnerId, denyAccess } = require('../../auth/ownership');
+const { canManageReport, canEditReport, canManageCampaign, getCampaignOwnerId, denyAccess } = require('../../auth/ownership');
 const { notifyReportCreated } = require('../../services/reportCreatedNotification');
 
 // ************** REPORTS
@@ -246,7 +246,7 @@ const saveUpdate = async (req, res) => {
                     message: 'No se encontró el reporte para actualizar',
                 });
             }
-            if (!(await canManageReport(req.user, report.id))) {
+            if (!(await canEditReport(req.user, report.id))) {
                 await transaction.rollback();
                 return denyAccess(res);
             }
@@ -1341,7 +1341,7 @@ const updateViewAd = async (req, res) => {
         if (!viewAd) {
             return res.status(404).json({ message: 'No se encontró el anuncio.' });
         }
-        if (!(await canManageReport(req.user, viewAd.id_reporte))) {
+        if (!(await canEditReport(req.user, viewAd.id_reporte))) {
             return denyAccess(res);
         }
 

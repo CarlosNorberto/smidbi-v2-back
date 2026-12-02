@@ -46,6 +46,11 @@ const canManageReport = async (user, reportId) => {
     return canManageCampaign(user, reporte.id_campana);
 };
 
+// Editar el CONTENIDO de un reporte (cabecera, anuncios): además de quien lo gestiona, el rol "hidden" (revisor de reportes,
+// `/admin/report_review`) puede editar cualquier reporte, igual que ve todas las pestañas. No amplía nada más: tareas, copiar,
+// mover, habilitar y eliminar siguen con canManageReport.
+const canEditReport = async (user, reportId) => user?.role?.rol === 'hidden' || canManageReport(user, reportId);
+
 // Responsable (dueño) de la empresa a la que pertenece un registro. Categorías,
 // campañas y reportes NUNCA toman como responsable a quien los crea: heredan el de su
 // empresa, así que un admin que crea algo en la empresa de A lo deja a nombre de A
@@ -78,6 +83,7 @@ module.exports = {
     canManageCategory,
     canManageCampaign,
     canManageReport,
+    canEditReport,
     getCompanyOwnerId,
     getCategoryOwnerId,
     getCampaignOwnerId,
